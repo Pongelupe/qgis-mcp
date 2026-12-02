@@ -65,6 +65,7 @@ READ_ONLY_COMMANDS = frozenset(
         "get_canvas_screenshot",
         "get_edit_status",
         "get_field_statistics",
+        "get_label_diagnostics",
         "get_layer_crs",
         "get_layer_extent",
         "get_layer_features",
@@ -161,6 +162,7 @@ ROW_LIMITED_COMMANDS = frozenset(
     {
         "execute_connection_sql",
         "execute_sql",
+        "get_label_diagnostics",
         "get_layer_features",
         "get_unique_values",
         "identify_features",

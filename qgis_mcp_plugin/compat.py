@@ -21,8 +21,10 @@ from qgis.core import (
     QgsColorRampShader,
     QgsContrastEnhancement,
     QgsDataSourceUri,
+    QgsLabelingEngineSettings,
     QgsLayoutExporter,
     QgsMapLayer,
+    QgsMapSettings,
     QgsMessageLog,
     QgsProcessingAlgorithm,
     QgsProcessingParameterDefinition,
@@ -95,6 +97,22 @@ RASTER_ALPHA_BAND = _enum((Qgis, "RasterColorInterpretation.AlphaBand"), (QgsRas
 
 # ── Layout export result ─────────────────────────────────────────────
 LAYOUT_SUCCESS = _enum((Qgis, "LayoutResult.Success"), (QgsLayoutExporter, "Success"))
+LAYOUT_MILLIMETERS = _enum((Qgis, "LayoutUnit.Millimeters"), (QgsUnitTypes, "LayoutMillimeters"))
+
+# ── Map settings flags ───────────────────────────────────────────────
+# Layout map settings ask for vector output; a parallel render job ignores it
+# and logs a warning each time, so label diagnostics clear it on their copy.
+MAP_FORCE_VECTOR_OUTPUT = _enum(
+    (Qgis, "MapSettingsFlag.ForceVectorOutput"),
+    (QgsMapSettings, "ForceVectorOutput"),
+)
+
+# ── Labeling engine ──────────────────────────────────────────────────
+# Keeps the labels the engine dropped in the labeling results, flagged isUnplaced.
+LABELING_COLLECT_UNPLACED = _enum(
+    (Qgis, "LabelingFlag.CollectUnplacedLabels"),
+    (QgsLabelingEngineSettings, "CollectUnplacedLabels"),
+)
 
 # ── Processing parameter flags ───────────────────────────────────────
 PROCESSING_OPTIONAL = _enum(

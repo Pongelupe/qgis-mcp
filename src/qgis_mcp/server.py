@@ -2097,6 +2097,44 @@ async def set_layer_labeling(
 
 
 @mcp.tool(
+    title="Get Label Diagnostics",
+    annotations=ToolAnnotations(readOnlyHint=True),
+    description="Report the labels QGIS could not place. The labeling engine silently drops a "
+    "label that collides with another label or an obstacle, so a render or an export looks "
+    "successful while names are missing. Renders the map once and returns per-layer placed/"
+    "unplaced counts and the unplaced labels (layer_id, feature_id, text). Without layout_name "
+    "it checks the map canvas (at 96 dpi unless dpi is given). With layout_name it checks every "
+    "map item of that layout, or only map_item_id (id or uuid), at the layout's export "
+    "resolution, because placement changes with dpi: a label placed at 72 dpi can be dropped at "
+    "300. Run it at the dpi you will export at. A layout result has totals plus one entry per "
+    "map in `maps`. layer_ids limits the report to those layers; include_placed also lists the "
+    "placed labels; limit (default 100) caps each list, and truncated says whether it cut any. "
+    "Leaves the project and the canvas untouched.",
+    structured_output=True,
+)
+async def get_label_diagnostics(
+    ctx: Context,
+    layout_name: str | None = None,
+    map_item_id: str | None = None,
+    dpi: float | None = None,
+    layer_ids: list[str] | None = None,
+    include_placed: bool = False,
+    limit: int = 100,
+    instance: str | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"include_placed": include_placed, "limit": limit}
+    if layout_name is not None:
+        params["layout_name"] = layout_name
+    if map_item_id is not None:
+        params["map_item_id"] = map_item_id
+    if dpi is not None:
+        params["dpi"] = dpi
+    if layer_ids:
+        params["layer_ids"] = layer_ids
+    return await _send("get_label_diagnostics", params, timeout=TIMEOUT_LONG, instance=instance)
+
+
+@mcp.tool(
     title="Get Layer CRS",
     annotations=ToolAnnotations(readOnlyHint=True),
     description="Get the coordinate reference system (CRS) of a layer: EPSG code, description, "
@@ -3505,7 +3543,7 @@ def llms_context_resource() -> str:
 
 ## Overview
 QGIS MCP connects QGIS Desktop to LLMs via the Model Context Protocol.
-125 tools for project management, layer operations, feature editing, styling, processing, and more.
+126 tools for project management, layer operations, feature editing, styling, processing, and more.
 
 ## Quick Start
 1. `ping` - verify connectivity
@@ -3593,7 +3631,7 @@ instances (default: unset = a single instance named "default" from QGIS_MCP_HOST
 - QGIS_MCP_TOKEN - optional shared secret; when set, must match the plugin's value (default: unset = no auth)
 - QGIS_MCP_TRANSPORT - "stdio" (default) or "streamable-http"
 - QGIS_MCP_MODE - "restricted" allows only read-only tools; QGIS_MCP_ALLOW / QGIS_MCP_DENY (comma-separated command names) adjust it. Set it in QGIS too (default: unset = everything)
-- QGIS_MCP_TOOL_MODE - "granular" (default, 125 tools) or "compound" (27 grouped tools)
+- QGIS_MCP_TOOL_MODE - "granular" (default, 126 tools) or "compound" (27 grouped tools)
 - QGIS_MCP_LOG_FILE - log file path (default: ~/.local/share/qgis-mcp/server.log)
 - QGIS_MCP_LOG_LEVEL - file log level (default: INFO)
 """

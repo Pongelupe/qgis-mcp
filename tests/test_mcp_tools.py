@@ -837,6 +837,42 @@ async def test_set_layer_labeling_disable(mock_connection):
 
 
 @pytest.mark.asyncio
+async def test_get_label_diagnostics_defaults_to_the_canvas(mock_connection):
+    mock_connection.returns({"source": "canvas", "dpi": 96, "unplaced": 0, "unplaced_labels": []})
+
+    output = await srv.get_label_diagnostics(make_ctx())
+    assert output["source"] == "canvas"
+    mock_connection.send_command.assert_called_once_with(
+        "get_label_diagnostics", {"include_placed": False, "limit": 100}, timeout=60
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_label_diagnostics_forwards_the_layout_params(mock_connection):
+    mock_connection.returns({"source": "layout", "dpi": 300, "unplaced": 1})
+
+    await srv.get_label_diagnostics(
+        make_ctx(),
+        layout_name="A2",
+        map_item_id="Mapa principal",
+        dpi=150,
+        layer_ids=["rivers"],
+        include_placed=True,
+        limit=10,
+    )
+    command, params = mock_connection.send_command.call_args[0]
+    assert command == "get_label_diagnostics"
+    assert params == {
+        "layout_name": "A2",
+        "map_item_id": "Mapa principal",
+        "dpi": 150,
+        "layer_ids": ["rivers"],
+        "include_placed": True,
+        "limit": 10,
+    }
+
+
+@pytest.mark.asyncio
 async def test_add_bookmark_tool(mock_connection):
     mock_connection.returns({"ok": True, "id": "bm2", "name": "Munich"})
 

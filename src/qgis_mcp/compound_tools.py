@@ -945,6 +945,9 @@ def register_compound_tools(mcp: FastMCP, _send, _confirm_destructive):  # noqa:
             },
         ),
         "export_atlas": render_export_atlas,
+        "label_diagnostics": lambda ctx, kwargs: _send(
+            "get_label_diagnostics", kwargs.forwarded(), timeout=TIMEOUT_LONG
+        ),
         # Layout items take the caller's params as-is, so one entry per command;
         # the plugin refuses any the command does not take.
         **{
@@ -959,7 +962,7 @@ def register_compound_tools(mcp: FastMCP, _send, _confirm_destructive):  # noqa:
             "Rendering, layout authoring and atlas export.\n"
             "Actions: map, list_layouts, create_layout, get_layout_info, remove_layout, "
             "add_map, add_label, add_legend, add_scalebar, add_picture, add_table, "
-            "configure_atlas, export_layout, export_atlas\n"
+            "configure_atlas, export_layout, export_atlas, label_diagnostics\n"
             "- map: width (int, default 800), height (int, default 600), "
             "path (str, optional) - returns inline image\n"
             "- list_layouts: no params\n"
@@ -975,7 +978,12 @@ def register_compound_tools(mcp: FastMCP, _send, _confirm_destructive):  # noqa:
             "- configure_atlas: layout_name (str), coverage_layer (str), enabled (bool), "
             "page_name_expression/filter_expression/sort_expression (str, optional)\n"
             "- export_layout: layout_name (str), path (str), format (str, default 'pdf'), dpi (int, default 300)\n"
-            "- export_atlas: layout_name (str), output_path (str), format (str, default 'pdf'), dpi (int, default 300)"
+            "- export_atlas: layout_name (str), output_path (str), format (str, default 'pdf'), dpi (int, default 300)\n"
+            "- label_diagnostics: layout_name (str, optional: omit for the canvas), "
+            "map_item_id (str, optional: default every map of the layout), "
+            "dpi (float, optional: default the layout's export dpi), "
+            "layer_ids (list, optional), include_placed (bool, default false), "
+            "limit (int, default 100) - read-only: labels QGIS could not place, per layer"
             f"{_PARAMS_NOTE}"
         ),
         # Not idempotent: create_layout and add_* add a new item on every call.

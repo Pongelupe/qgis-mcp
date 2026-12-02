@@ -1,6 +1,7 @@
 """Handlers for print layouts, layout items and atlas export."""
 
 import os
+import time
 from typing import ClassVar
 
 from qgis.core import (
@@ -8,12 +9,21 @@ from qgis.core import (
     QgsLayoutItemMap,
     QgsLayoutPoint,
     QgsLayoutSize,
+    QgsMapRendererParallelJob,
+    QgsMapSettings,
     QgsPrintLayout,
     QgsProject,
 )
+from qgis.PyQt.QtCore import QEventLoop, QSize, QSizeF, QTimer
 from qgis.PyQt.QtGui import QColor
 
-from ..compat import LAYOUT_SUCCESS, RENDER_UNIT_POINTS
+from ..compat import (
+    LABELING_COLLECT_UNPLACED,
+    LAYOUT_MILLIMETERS,
+    LAYOUT_SUCCESS,
+    MAP_FORCE_VECTOR_OUTPUT,
+    RENDER_UNIT_POINTS,
+)
 from ..errors import CommandError
 from ..registry import command
 
@@ -105,6 +115,196 @@ class LayoutHandlers:
                     return m
             raise CommandError(f"Map item not found in layout: {map_item_id}")
         return maps[0] if maps else None
+
+    # One budget for the whole call (every map of a layout), below the MCP tool's
+    # 60s socket timeout so the plugin fails first, with a real message.
+    _LABEL_DIAGNOSTICS_TIMEOUT = 55  # seconds
+    # The canvas has no export resolution; render_map renders it at 96 dpi too.
+    _CANVAS_LABEL_DPI = 96
+
+    @command
+    def get_label_diagnostics(
+        self,
+        layout_name=None,
+        map_item_id=None,
+        dpi=None,
+        layer_ids=None,
+        include_placed=False,
+        limit=100,
+        **kwargs,
+    ):
+        """Which labels QGIS placed and which it dropped, on the canvas or a layout.
+
+        The engine drops a label that collides with another label or an obstacle
+        without saying so. With CollectUnplacedLabels set on a *copy* of the map
+        settings, the labeling results keep those labels, flagged isUnplaced. The
+        project and the canvas are left untouched.
+
+        Placement depends on the output resolution: a label placed at 72 dpi can be
+        dropped at 300. A layout map is therefore checked at the layout's export
+        resolution unless *dpi* says otherwise.
+
+        Without *map_item_id* every map item of the layout is checked: "the first
+        map" follows the layout's internal item order, which is not the main map
+        in general, and a dropped label in any of them is missing from the export.
+        """
+        if dpi is not None and (
+            isinstance(dpi, bool) or not isinstance(dpi, (int, float)) or dpi <= 0
+        ):
+            raise CommandError(f"dpi must be a number above 0, got {dpi!r}")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise CommandError(f"limit must be a whole number above 0, got {limit!r}")
+        if map_item_id and not layout_name:
+            raise CommandError("map_item_id needs layout_name: canvas diagnostics take no map item")
+        wanted = None
+        if layer_ids:
+            # An unknown id raises here instead of silently filtering everything out.
+            wanted = {self._layer(layer_id).id() for layer_id in layer_ids}
+        deadline = time.monotonic() + self._LABEL_DIAGNOSTICS_TIMEOUT
+
+        def diagnose(settings):
+            engine = settings.labelingEngineSettings()
+            engine.setFlag(LABELING_COLLECT_UNPLACED, True)
+            settings.setLabelingEngineSettings(engine)
+            results = self._render_labeling_results(settings, deadline)
+            return self._summarize_labels(results.allLabels(), wanted, include_placed, limit)
+
+        if not layout_name:
+            settings = self._canvas_label_settings(dpi)
+            return dict({"source": "canvas", "dpi": settings.outputDpi()}, **diagnose(settings))
+
+        layout = self._get_layout(layout_name)
+        if map_item_id:
+            map_items = [self._find_layout_map(layout, map_item_id)]
+        else:
+            map_items = sorted(
+                (it for it in layout.items() if isinstance(it, QgsLayoutItemMap)),
+                key=lambda it: it.id() or it.uuid(),
+            )
+        if not map_items:
+            raise CommandError(f"Layout '{layout_name}' has no map item")
+        maps = []
+        for map_item in map_items:
+            settings = self._layout_map_label_settings(layout, map_item, dpi)
+            maps.append(
+                dict(
+                    {"map_item": map_item.id() or map_item.uuid(), "dpi": settings.outputDpi()},
+                    **diagnose(settings),
+                )
+            )
+        return {
+            "source": "layout",
+            "layout": layout_name,
+            "placed": sum(m["placed"] for m in maps),
+            "unplaced": sum(m["unplaced"] for m in maps),
+            "truncated": any(m["truncated"] for m in maps),
+            "maps": maps,
+        }
+
+    @staticmethod
+    def _layout_map_label_settings(layout, map_item, dpi):
+        """The map item's own render settings at *dpi* (default: the layout's export dpi)."""
+        context = layout.renderContext()
+        dpi = dpi or context.dpi()
+        size_mm = context.measurementConverter().convert(
+            map_item.sizeWithUnits(), LAYOUT_MILLIMETERS
+        )
+        size_px = QSizeF(
+            max(1, round(size_mm.width() / 25.4 * dpi)),
+            max(1, round(size_mm.height() / 25.4 * dpi)),
+        )
+        settings = map_item.mapSettings(map_item.extent(), size_px, dpi, True)
+        # Vector output only changes how the map is drawn, not where labels go.
+        settings.setFlag(MAP_FORCE_VECTOR_OUTPUT, False)
+        return settings
+
+    def _canvas_label_settings(self, dpi):
+        """A copy of what the canvas shows, at *dpi* (default 96, like render_map)."""
+        canvas = self.iface.mapCanvas()
+        settings = QgsMapSettings(canvas.mapSettings())
+        settings.setExtent(canvas.extent())
+        settings.setOutputSize(QSize(canvas.width(), canvas.height()))
+        # The canvas's settings carry the screen's pixel ratio (2 on a HiDPI screen).
+        settings.setDevicePixelRatio(1)
+        settings.setOutputDpi(dpi or self._CANVAS_LABEL_DPI)
+        return settings
+
+    def _render_labeling_results(self, settings, deadline):
+        """Render *settings* once, by *deadline* (time.monotonic), and return the labeling results."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise CommandError(
+                f"Label diagnostics timed out after {self._LABEL_DIAGNOSTICS_TIMEOUT}s"
+            )
+        job = QgsMapRendererParallelJob(settings)
+        loop = QEventLoop()
+        timed_out = []
+        job.finished.connect(loop.quit)
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: (timed_out.append(True), loop.quit()))
+        timer.start(int(remaining * 1000))
+        job.start()
+        if job.isActive():
+            loop.exec()
+        timer.stop()
+        if timed_out:
+            job.cancelWithoutBlocking()
+            job.waitForFinished()
+            raise CommandError(
+                f"Label diagnostics timed out after {self._LABEL_DIAGNOSTICS_TIMEOUT}s"
+            )
+        results = job.takeLabelingResults()
+        if results is None:
+            raise CommandError("QGIS returned no labeling results for this render")
+        return results
+
+    @staticmethod
+    def _summarize_labels(positions, wanted, include_placed, limit):
+        """Per-layer placed/unplaced counts, plus the labels themselves (capped at *limit*).
+
+        Counts are label positions: a line label QGIS repeats along a road counts
+        once per repetition. Diagram positions are left out, they are not labels.
+        """
+        project = QgsProject.instance()
+        counts = {}
+        labels = {"unplaced": [], "placed": []}
+        for pos in positions:
+            if getattr(pos, "isDiagram", False):
+                continue
+            layer_id = pos.layerID
+            if wanted is not None and layer_id not in wanted:
+                continue
+            state = "unplaced" if pos.isUnplaced else "placed"
+            if layer_id not in counts:
+                layer = project.mapLayer(layer_id)
+                counts[layer_id] = {
+                    "layer_id": layer_id,
+                    "name": layer.name() if layer is not None else None,
+                    "placed": 0,
+                    "unplaced": 0,
+                }
+            counts[layer_id][state] += 1
+            if state == "unplaced" or include_placed:
+                labels[state].append(
+                    {"layer_id": layer_id, "feature_id": pos.featureId, "text": pos.labelText}
+                )
+
+        def key(label):
+            return (label["layer_id"], label["feature_id"], label["text"] or "")
+
+        result = {
+            "placed": sum(c["placed"] for c in counts.values()),
+            "unplaced": sum(c["unplaced"] for c in counts.values()),
+            "layers": sorted(counts.values(), key=lambda c: (c["name"] or "", c["layer_id"])),
+            "unplaced_labels": sorted(labels["unplaced"], key=key)[:limit],
+        }
+        truncated = len(labels["unplaced"]) > limit
+        if include_placed:
+            result["placed_labels"] = sorted(labels["placed"], key=key)[:limit]
+            truncated = truncated or len(labels["placed"]) > limit
+        result["truncated"] = truncated
+        return result
 
     @command
     def get_layout_info(self, layout_name, **kwargs):
